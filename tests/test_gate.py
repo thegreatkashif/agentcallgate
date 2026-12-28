@@ -1,0 +1,136 @@
+import json
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+from agentcallgate import Field, Gate, ToolRule
+
+
+def fixture_gate(**kwargs):
+    return Gate({
+        "lookup": ToolRule("allow", {"query": Field("string", max_length=8)}),
+        "update": ToolRule("approval", {
+            "record": Field("integer", minimum=1, maximum=100),
+            "label": Field("string", max_length=20),
+            "confirmed": Field("boolean", required=False),
+        }),
+        "erase": ToolRule("deny"),
+    }, **kwargs)
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = fixture_gate()
+        self.args = {"record": 7, "label": "fictional"}
+
+    def test_allow_and_immutable_snapshot(self):
+        args = {"query": "sample"}
+        result = self.gate.decide("lookup", args)
+        self.assertTrue(result.allowed)
+        args["query"] = "changed"
+        self.assertEqual(result.arguments["query"], "sample")
+        with self.assertRaises(TypeError):
+            result.arguments["query"] = "changed"
+
+    def test_unknown_tool_does_not_echo_input(self):
+        result = self.gate.decide("fictional-private-tool", {})
+        self.assertFalse(result.allowed)
+        self.assertEqual(result.audit(), {"status": "deny", "reason": "unknown_tool", "tool": None})
+
+    def test_denied_tool(self):
+        self.assertEqual(self.gate.decide("erase", {}).reason, "tool_denied")
+
+    def test_invalid_fields_fail_closed(self):
+        for args in ({}, {"query": 4}, {"query": "too long!"}, {"query": "ok", "extra": 1},
+                     {"query": ["secret"]}, {"query": {"nested": "value"}}, None):
+            with self.subTest(args=args):
+                self.assertEqual(self.gate.decide("lookup", args).status, "deny")
+        self.assertFalse(self.gate.decide("update", {"record": True, "label": "ok"}).allowed)
+        self.assertFalse(self.gate.decide("update", {"record": 101, "label": "ok"}).allowed)
+        self.assertFalse(self.gate.decide("update", {"record": 0, "label": "ok"}).allowed)
+
+    def test_no_approval_required_without_valid_call(self):
+        self.assertEqual(self.gate.decide("update", {}).status, "deny")
+        self.assertEqual(self.gate.decide("update", self.args).status, "approval_required")
+
+    def test_exact_one_use_approval_and_key_order(self):
+        token = self.gate.approve("update", self.args)
+        altered = {"record": 8, "label": "fictional"}
+        self.assertEqual(self.gate.decide("update", altered, approval=token).reason, "invalid_approval")
+        self.assertEqual(self.gate.decide("update", {"label": "fictional", "record": 7}, approval=token).reason, "approval_consumed")
+        self.assertFalse(self.gate.decide("update", self.args, approval=token).allowed)
+
+    def test_different_tool_cannot_reuse_token(self):
+        policy = ToolRule("approval", {"value": Field("string")})
+        gate = Gate({"one": policy, "two": policy})
+        token = gate.approve("one", {"value": "x"})
+        self.assertFalse(gate.decide("two", {"value": "x"}, approval=token).allowed)
+        self.assertTrue(gate.decide("one", {"value": "x"}, approval=token).allowed)
+
+    def test_expiration(self):
+        with patch("agentcallgate.core.time.monotonic", return_value=100):
+            token = self.gate.approve("update", self.args, ttl=2)
+        with patch("agentcallgate.core.time.monotonic", return_value=102):
+            self.assertFalse(self.gate.decide("update", self.args, approval=token).allowed)
+
+    def test_one_winner_concurrent_consumption(self):
+        token = self.gate.approve("update", self.args)
+        barrier = threading.Barrier(8)
+        def use():
+            barrier.wait()
+            return self.gate.decide("update", self.args, approval=token).allowed
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            self.assertEqual(sum(executor.map(lambda _: use(), range(8))), 1)
+
+    def test_policy_is_copied(self):
+        fields = {"query": Field("string")}
+        rules = {"read": ToolRule("allow", fields)}
+        gate = Gate(rules)
+        fields["extra"] = Field("integer")
+        rules["erase"] = ToolRule("allow")
+        self.assertFalse(gate.decide("erase", {}).allowed)
+        self.assertFalse(gate.decide("read", {"query": "x", "extra": 1}).allowed)
+
+    def test_audit_does_not_include_arguments_or_tokens(self):
+        token = self.gate.approve("update", self.args)
+        result = self.gate.decide("update", self.args, approval=token)
+        output = json.dumps(result.audit()) + repr(result)
+        self.assertNotIn("fictional", output)
+        self.assertNotIn(token, output)
+
+    def test_limit_and_invalid_ttl(self):
+        gate = fixture_gate(max_pending=1)
+        for ttl in (0, -1, float("nan"), True, 3601):
+            with self.assertRaises(ValueError):
+                gate.approve("update", self.args, ttl=ttl)
+        token = gate.approve("update", self.args)
+        with self.assertRaises(ValueError):
+            gate.approve("update", self.args)
+        self.assertTrue(gate.decide("update", self.args, approval=token).allowed)
+        self.assertIsInstance(gate.approve("update", self.args), str)
+
+    def test_numeric_validation(self):
+        gate = Gate({"number": ToolRule("allow", {"n": Field("number")})})
+        for value in (0, -2, 3.5):
+            self.assertTrue(gate.decide("number", {"n": value}).allowed)
+        for value in (True, float("nan"), float("inf"), 2**64, "3"):
+            self.assertFalse(gate.decide("number", {"n": value}).allowed)
+
+    def test_approval_cannot_override_denial(self):
+        with self.assertRaises(ValueError):
+            self.gate.approve("erase", {})
+        with self.assertRaises(ValueError):
+            self.gate.approve("lookup", {"query": "sample"})
+
+    def test_malformed_token_fails_closed(self):
+        for token in ([], {}, True, "x" * 129, "bogus"):
+            self.assertFalse(self.gate.decide("update", self.args, approval=token).allowed)
+
+    def test_two_instances_do_not_share_approvals(self):
+        token = self.gate.approve("update", self.args)
+        self.assertFalse(fixture_gate().decide("update", self.args, approval=token).allowed)
+
+
+if __name__ == "__main__":
+    unittest.main()

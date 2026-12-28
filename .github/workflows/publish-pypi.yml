@@ -1,0 +1,79 @@
+name: Publish AgentCallGate 0.1.0 to PyPI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agentcallgate-pypi-0.1.0
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'thegreatkashif/agentcallgate' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and validate distributions
+        run: |
+          python -m pip install build twine
+          python -c "import tomllib; assert tomllib.load(open('pyproject.toml','rb'))['project']['version'] == '0.1.0'"
+          python -m build
+          python -m twine check --strict dist/*
+          test "$(find dist -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 2
+          for package in dist/agentcallgate-0.1.0-py3-none-any.whl dist/agentcallgate-0.1.0.tar.gz; do
+            envdir="$(mktemp -d)"
+            python -m venv "$envdir"
+            "$envdir/bin/python" -m pip install --no-deps "$package"
+            "$envdir/bin/python" -m pip check
+            "$envdir/bin/python" -c "import agentcallgate; from importlib.metadata import version; assert agentcallgate.__version__ == version('agentcallgate') == '0.1.0'"
+            "$envdir/bin/python" -m unittest discover -s tests -v
+          done
+          mkdir verified
+          mv dist verified/
+          cd verified/dist
+          sha256sum agentcallgate-0.1.0-py3-none-any.whl agentcallgate-0.1.0.tar.gz > ../SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-agentcallgate-distributions
+          path: verified/
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/agentcallgate/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-agentcallgate-distributions
+          path: verified/
+      - run: cd verified/dist && sha256sum --check --strict ../SHA256SUMS.txt
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: verified/dist/
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-agentcallgate-distributions
+          path: verified/
+      - run: cd verified/dist && sha256sum --check --strict ../SHA256SUMS.txt
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          gh release create v0.1.0 --repo thegreatkashif/agentcallgate --target "$RELEASE_SHA" \
+            --title 'AgentCallGate 0.1.0' --notes 'Initial alpha: explicit scalar tool-call rules, expiring one-use approvals, and redacted decision audit summaries.' \
+            verified/dist/agentcallgate-0.1.0-py3-none-any.whl verified/dist/agentcallgate-0.1.0.tar.gz verified/SHA256SUMS.txt
