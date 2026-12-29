@@ -50,7 +50,10 @@ class Field:
 
     def accepts(self, value: object) -> bool:
         if self.kind == "string":
-            return type(value) is str and len(value) <= self.max_length
+            # A valid Unicode scalar string is required; JSON escaping otherwise
+            # aliases literal supplementary characters with surrogate pairs.
+            return (type(value) is str and len(value) <= self.max_length
+                    and not any(0xD800 <= ord(char) <= 0xDFFF for char in value))
         if self.kind == "boolean":
             return type(value) is bool
         if self.kind == "null":
