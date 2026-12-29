@@ -33,6 +33,21 @@ assert not gate.decide("change_label", args, approval=token).allowed
 print(decision.audit())  # No argument values or tokens
 ```
 
+## Cancel pending approvals
+
+If the human withdraws consent before dispatch, the trusted host can call
+`gate.revoke(token)`. It returns `True` only if it removed a still-valid pending
+approval, and frees that slot immediately. Expired, already consumed, and unknown
+tokens return `False`. Revocation and consumption share the same lock; revocation
+cannot undo a call that has already been allowed or dispatched. Host code must
+still handle cancellation at the tool itself where necessary.
+
+## Install
+
+```sh
+python -m pip install agentcallgate
+```
+
 ## Install from source
 
 ```sh
