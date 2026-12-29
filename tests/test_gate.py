@@ -110,6 +110,43 @@ class GateTests(unittest.TestCase):
         self.assertTrue(gate.decide("update", self.args, approval=token).allowed)
         self.assertIsInstance(gate.approve("update", self.args), str)
 
+    def test_revoke_invalidates_only_the_selected_token(self):
+        revoked = self.gate.approve("update", self.args)
+        retained = self.gate.approve("update", self.args)
+        self.assertTrue(self.gate.revoke(revoked))
+        self.assertFalse(self.gate.revoke(revoked))
+        self.assertFalse(self.gate.decide("update", self.args, approval=revoked).allowed)
+        self.assertTrue(self.gate.decide("update", self.args, approval=retained).allowed)
+        self.assertFalse(self.gate.revoke(retained))
+
+    def test_revoke_reclaims_capacity_and_rejects_invalid_tokens(self):
+        gate = fixture_gate(max_pending=1)
+        token = gate.approve("update", self.args)
+        for malformed in (None, [], True, "bogus", "x" * 129):
+            self.assertFalse(gate.revoke(malformed))
+        self.assertTrue(gate.revoke(token))
+        self.assertIsInstance(gate.approve("update", self.args), str)
+
+    def test_revoke_expired_token(self):
+        with patch("agentcallgate.core.time.monotonic", return_value=100):
+            token = self.gate.approve("update", self.args, ttl=2)
+        with patch("agentcallgate.core.time.monotonic", return_value=102):
+            self.assertFalse(self.gate.revoke(token))
+
+    def test_revocation_and_consumption_are_mutually_exclusive(self):
+        token = self.gate.approve("update", self.args)
+        barrier = threading.Barrier(2)
+        def revoke():
+            barrier.wait()
+            return self.gate.revoke(token)
+        def consume():
+            barrier.wait()
+            return self.gate.decide("update", self.args, approval=token).allowed
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            revoke_future = executor.submit(revoke)
+            consume_future = executor.submit(consume)
+            self.assertEqual(sum((revoke_future.result(), consume_future.result())), 1)
+
     def test_numeric_validation(self):
         gate = Gate({"number": ToolRule("allow", {"n": Field("number")})})
         for value in (0, -2, 3.5):

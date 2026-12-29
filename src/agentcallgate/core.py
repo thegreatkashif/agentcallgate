@@ -165,6 +165,18 @@ class Gate:
             self._pending[token] = _Approval(binding, now + ttl)
             return token
 
+    def revoke(self, approval: str) -> bool:
+        """Trusted host only: invalidate a pending approval without executing its call.
+
+        Return True only when this call removed a still-valid pending token.
+        Revocation and consumption are mutually exclusive within this instance.
+        """
+        if type(approval) is not str or len(approval) > 128:
+            return False
+        with self._lock:
+            self._prune(time.monotonic())
+            return self._pending.pop(approval, None) is not None
+
     def decide(self, tool: str, arguments: dict[str, Scalar], *, approval: str | None = None) -> Decision:
         decision, binding = self._validate(tool, arguments)
         if not decision.allowed:
