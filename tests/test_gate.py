@@ -147,6 +147,23 @@ class GateTests(unittest.TestCase):
             consume_future = executor.submit(consume)
             self.assertEqual(sum((revoke_future.result(), consume_future.result())), 1)
 
+    def test_string_fields_require_unicode_scalar_values(self):
+        gate = Gate({"read": ToolRule("allow", {"value": Field("string")})})
+        for value in ("ordinary", "雪", "\U0001F600"):
+            self.assertTrue(gate.decide("read", {"value": value}).allowed)
+        for value in ("\ud800", "\udfff", "\ud83d\ude00", "text\ud800"):
+            self.assertEqual(gate.decide("read", {"value": value}).reason, "invalid_argument")
+
+    def test_surrogate_pair_cannot_alias_approved_supplementary_character(self):
+        gate = Gate({"change": ToolRule("approval", {"value": Field("string")})})
+        literal = {"value": "\U0001F600"}
+        surrogate_pair = {"value": "\ud83d\ude00"}
+        token = gate.approve("change", literal)
+        self.assertFalse(gate.decide("change", surrogate_pair, approval=token).allowed)
+        with self.assertRaises(ValueError):
+            gate.approve("change", surrogate_pair)
+        self.assertTrue(gate.decide("change", literal, approval=token).allowed)
+
     def test_numeric_validation(self):
         gate = Gate({"number": ToolRule("allow", {"n": Field("number")})})
         for value in (0, -2, 3.5):

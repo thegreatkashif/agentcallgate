@@ -62,7 +62,7 @@ Python 3.10+; no runtime dependencies.
 - This is an early-stage **decision helper**, not a sandbox, prompt-injection detector, identity system, or replacement for tool-side authorization.
 - Configure rules in trusted host code, never from the model or user-supplied configuration. Only expose the trusted host's approval issuer after real approval; never hand it to an untrusted agent.
 - Pass only the immutable approved snapshot to the actual tool dispatch. Recheck permissions at the tool itself. A decision does not execute any tool.
-- v0.1 supports flat JSON scalar arguments only (string, integer, number, boolean, null). Unknown fields, nested values, out-of-range integers, and nonfinite numbers are rejected. Numeric bounds and string lengths are configurable.
+- v0.1 supports flat JSON scalar arguments only (string, integer, number, boolean, null). Unknown fields, nested values, Unicode surrogate code points, out-of-range integers, and nonfinite numbers are rejected. Numeric bounds and string lengths are configurable.
 - Approvals bind the exact tool and argument values, expire after a bounded TTL, are one-use and thread-safe within this Gate instance. They are stored in process memory, not persisted or shared across instances. Protect approval tokens like credentials.
 - Audit output includes decision status, a stable reason, and a configured tool name only. It does not include argument values. This project does not claim to prevent every unsafe agent action.
 
