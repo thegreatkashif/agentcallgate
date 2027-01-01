@@ -142,10 +142,17 @@ class Gate:
             elif not spec.accepts(values[name]):
                 return Decision("deny", "invalid_argument", tool), None
         # Bind and execute the exact same scalar snapshot. JSON sorting ignores key order.
-        binding = json.dumps([tool, values], sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        if len(binding) > 262144:
-            return Decision("deny", "call_too_large", tool), None
-        return Decision("allow", "validated", tool, MappingProxyType(values)), binding
+        # Bound the serialized binding as it is produced. Each scalar string is
+        # already length-limited, but escaping many such strings at once could
+        # otherwise allocate far more than the total call size limit.
+        encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
+        binding = bytearray()
+        for chunk in encoder.iterencode([tool, values]):
+            # ensure_ascii is True by default, so character and byte counts agree.
+            if len(binding) + len(chunk) > 262144:
+                return Decision("deny", "call_too_large", tool), None
+            binding.extend(chunk.encode("ascii"))
+        return Decision("allow", "validated", tool, MappingProxyType(values)), bytes(binding)
 
     def _prune(self, now: float) -> None:
         for token, approval in tuple(self._pending.items()):

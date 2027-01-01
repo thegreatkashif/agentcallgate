@@ -164,6 +164,30 @@ class GateTests(unittest.TestCase):
             gate.approve("change", surrogate_pair)
         self.assertTrue(gate.decide("change", literal, approval=token).allowed)
 
+    def test_call_size_limit_preserves_exact_encoding_boundary(self):
+        names = ["a", "b", "c", "d"]
+        gate = Gate({"bulk": ToolRule("approval", {
+            name: Field("string", max_length=65536) for name in names
+        })})
+        values = dict.fromkeys(names, "x" * 65536)
+        overhead = len(json.dumps(["bulk", dict.fromkeys(names, "")],
+                                  sort_keys=True, separators=(",", ":")))
+        values["d"] = values["d"][:-overhead]
+        token = gate.approve("bulk", values)
+        self.assertEqual(gate.decide("bulk", dict(reversed(tuple(values.items()))),
+                                     approval=token).reason, "approval_consumed")
+        self.assertEqual(gate.decide("bulk", {**values, "d": values["d"] + "x"}).reason,
+                         "call_too_large")
+
+    def test_oversized_escaped_unicode_is_denied(self):
+        gate = Gate({"bulk": ToolRule("approval", {
+            "value": Field("string", max_length=65536)
+        })})
+        values = {"value": "\U0001F600" * 65536}
+        self.assertEqual(gate.decide("bulk", values).reason, "call_too_large")
+        with self.assertRaises(ValueError):
+            gate.approve("bulk", values)
+
     def test_numeric_validation(self):
         gate = Gate({"number": ToolRule("allow", {"n": Field("number")})})
         for value in (0, -2, 3.5):
