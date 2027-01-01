@@ -1,6 +1,7 @@
 """Local, deny-by-default tool-call decisions and one-use human approvals."""
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import re
@@ -122,6 +123,7 @@ class Gate:
         self._rules = MappingProxyType(snapshot)
         self._max_pending = max_pending
         self._pending: dict[str, _Approval] = {}
+        self._binding_key = secrets.token_bytes(32)
         self._lock = threading.Lock()
 
     def _validate(self, tool: object, arguments: object):
@@ -146,13 +148,17 @@ class Gate:
         # already length-limited, but escaping many such strings at once could
         # otherwise allocate far more than the total call size limit.
         encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
-        binding = bytearray()
+        # Retain only a fixed-size keyed digest per pending approval, not the
+        # serialized argument values. The byte cap still applies to the input.
+        binding = hmac.new(self._binding_key, digestmod="sha256")
+        size = 0
         for chunk in encoder.iterencode([tool, values]):
             # ensure_ascii is True by default, so character and byte counts agree.
-            if len(binding) + len(chunk) > 262144:
+            size += len(chunk)
+            if size > 262144:
                 return Decision("deny", "call_too_large", tool), None
-            binding.extend(chunk.encode("ascii"))
-        return Decision("allow", "validated", tool, MappingProxyType(values)), bytes(binding)
+            binding.update(chunk.encode("ascii"))
+        return Decision("allow", "validated", tool, MappingProxyType(values)), binding.digest()
 
     def _prune(self, now: float) -> None:
         for token, approval in tuple(self._pending.items()):
@@ -200,7 +206,7 @@ class Gate:
         with self._lock:
             self._prune(time.monotonic())
             pending = self._pending.get(approval)
-            if pending is None or pending.binding != binding:
+            if pending is None or not hmac.compare_digest(pending.binding, binding):
                 return Decision("deny", "invalid_approval", tool)
             del self._pending[approval]
         return Decision("allow", "approval_consumed", tool, decision.arguments)

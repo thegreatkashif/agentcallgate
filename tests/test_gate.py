@@ -179,6 +179,18 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate.decide("bulk", {**values, "d": values["d"] + "x"}).reason,
                          "call_too_large")
 
+    def test_pending_binding_has_fixed_size_and_no_plaintext_arguments(self):
+        gate = Gate({"bulk": ToolRule("approval", {
+            "value": Field("string", max_length=65536)
+        })})
+        value = "fictional-sensitive-value" * 2000
+        token = gate.approve("bulk", {"value": value})
+        binding = gate._pending[token].binding
+        self.assertEqual(len(binding), 32)
+        self.assertNotIn(b"fictional-sensitive-value", binding)
+        self.assertFalse(gate.decide("bulk", {"value": value + "x"}, approval=token).allowed)
+        self.assertTrue(gate.decide("bulk", {"value": value}, approval=token).allowed)
+
     def test_oversized_escaped_unicode_is_denied(self):
         gate = Gate({"bulk": ToolRule("approval", {
             "value": Field("string", max_length=65536)
