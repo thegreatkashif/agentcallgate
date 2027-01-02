@@ -193,6 +193,18 @@ class Gate:
             self._prune(time.monotonic())
             return self._pending.pop(approval, None) is not None
 
+    def revoke_all(self) -> int:
+        """Trusted host only: invalidate all currently valid pending approvals.
+
+        Return the number of live tokens removed. The lock serializes this with
+        approval issuance and consumption; new approvals may be issued afterward.
+        """
+        with self._lock:
+            self._prune(time.monotonic())
+            count = len(self._pending)
+            self._pending.clear()
+            return count
+
     def decide(self, tool: str, arguments: dict[str, Scalar], *, approval: str | None = None) -> Decision:
         decision, binding = self._validate(tool, arguments)
         if not decision.allowed:
