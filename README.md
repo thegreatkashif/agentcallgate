@@ -42,6 +42,12 @@ tokens return `False`. Revocation and consumption share the same lock; revocatio
 cannot undo a call that has already been allowed or dispatched. Host code must
 still handle cancellation at the tool itself where necessary.
 
+For a session reset or logout, the trusted host can call
+`gate.revoke_all()` to atomically invalidate all currently pending approvals
+in that instance. The return value counts only still-valid tokens. This does
+not disable the gate: approvals issued after the reset remain valid. Use
+separate Gate instances for independently managed sessions.
+
 ## Install
 
 ```sh

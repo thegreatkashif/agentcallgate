@@ -133,6 +133,33 @@ class GateTests(unittest.TestCase):
         with patch("agentcallgate.core.time.monotonic", return_value=102):
             self.assertFalse(self.gate.revoke(token))
 
+    def test_revoke_all_clears_only_current_pending_approvals(self):
+        gate = fixture_gate(max_pending=2)
+        with patch("agentcallgate.core.time.monotonic", return_value=100):
+            expired = gate.approve("update", self.args, ttl=1)
+            pending = gate.approve("update", self.args, ttl=10)
+        with patch("agentcallgate.core.time.monotonic", return_value=102):
+            self.assertEqual(gate.revoke_all(), 1)
+            for token in (expired, pending):
+                self.assertFalse(gate.decide("update", self.args, approval=token).allowed)
+            self.assertEqual(gate.revoke_all(), 0)
+            new_token = gate.approve("update", self.args)
+            self.assertTrue(gate.decide("update", self.args, approval=new_token).allowed)
+
+    def test_bulk_revocation_and_consumption_are_mutually_exclusive(self):
+        token = self.gate.approve("update", self.args)
+        barrier = threading.Barrier(2)
+        def revoke():
+            barrier.wait()
+            return self.gate.revoke_all()
+        def consume():
+            barrier.wait()
+            return self.gate.decide("update", self.args, approval=token).allowed
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            revoke_future = executor.submit(revoke)
+            consume_future = executor.submit(consume)
+            self.assertEqual(sum((revoke_future.result(), consume_future.result())), 1)
+
     def test_revocation_and_consumption_are_mutually_exclusive(self):
         token = self.gate.approve("update", self.args)
         barrier = threading.Barrier(2)
